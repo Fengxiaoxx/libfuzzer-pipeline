@@ -21,6 +21,8 @@ This skill orchestrates three sub-skills to take a C/C++ library from source cod
 to ready-to-deploy OSS-Fuzz packages in one continuous workflow:
 
 ```
+Stage 0 │ (this skill)              │ Understand the library + build into build_harness/
+   ↓    │                           │
 Stage 1 │ libfuzzer-harness-writer  │ Write fuzz harnesses (.c/.cpp files)
    ↓    │                           │
 Stage 2 │ libfuzzer-seed-generator  │ Generate initial seed corpora
@@ -40,6 +42,70 @@ the corresponding SKILL.md and follow it completely before moving on.
 | 1 — Harness writing | `libfuzzer-harness-writer` | `~/.claude/skills/libfuzzer-harness-writer/SKILL.md` |
 | 2 — Seed generation | `libfuzzer-seed-generator` | (in example-skills, find with `find ~/.claude -name SKILL.md -path "*seed-generator*"`) |
 | 3 — OSS-Fuzz packaging | `libfuzzer-oss-packager` | `~/.claude/skills/libfuzzer-oss-packager/SKILL.md` |
+
+---
+
+## Stage 0 — Understand the library and build it
+
+This stage always runs first, even if harnesses already exist. Building the
+library baseline into `build_harness/` gives every subsequent stage a clean,
+consistent artifact to reference — symbol export, smoke-test compilation, and
+the packager's build-script template all depend on it.
+
+### 0a. Read the library source
+
+- Read all public header files (`.h`) to understand the API surface
+- Read `CMakeLists.txt` / `Makefile` / `configure.ac` to understand the build system
+- Read `oss-fuzz/projects/<libname>/build.sh` if it exists — this is the
+  canonical recipe for building the library for fuzzing; follow it closely
+
+```bash
+# Find the oss-fuzz build script if present
+find . -path "*/oss-fuzz/projects/*/build.sh" -o \
+       -path "*/projects/*/build.sh" 2>/dev/null | head -5
+```
+
+### 0b. Create `build_harness/` and build the library
+
+Create a `build_harness/` directory at the project root (sibling to `fuzzing/`).
+Build both the static archive and the shared library into it, following the
+oss-fuzz build script as a reference. Typical pattern for CMake:
+
+```bash
+mkdir -p build_harness && cd build_harness
+cmake <source_dir> \
+    -DBUILD_SHARED_LIBS=ON \        # build .so
+    -DENABLE_CJSON_TEST=OFF \       # disable tests
+    -DCMAKE_BUILD_TYPE=Release
+make -j$(nproc)
+# Result: build_harness/lib<name>.a  and  build_harness/lib<name>.so
+```
+
+Adapt the flags to the actual build system. The goal is:
+- `build_harness/lib<name>.a` — static archive (used for harness compilation)
+- `build_harness/lib<name>.so` — shared library (used for symbol export)
+- `build_harness/include/` or the source headers — include path for compilation
+
+### 0c. Export symbols to understand the API
+
+```bash
+nm -D build_harness/lib<name>.so | grep ' T ' | awk '{print $3}' | sort \
+    > build_harness/exported_symbols.txt
+```
+
+This symbol list feeds directly into Stage 1's gap analysis.
+
+### 0d. Record the build context
+
+Add these to the continuity note (see "Continuity between stages" below):
+```
+build_harness dir:   <absolute_path>/build_harness/
+static lib:          build_harness/lib<name>.a
+shared lib:          build_harness/lib<name>.so
+include dir:         <source_dir>/   (or build_harness/include/)
+build system:        cmake / make / autoconf
+oss-fuzz build.sh:   <path>  (or "not found")
+```
 
 ---
 
@@ -151,6 +217,11 @@ re-discovering things, keep a short running note as you work:
 Library: <name>
 Source dir: <path>
 Fuzzing dir: <path>
+build_harness dir: <path>/build_harness/
+  Static lib:  build_harness/lib<name>.a
+  Shared lib:  build_harness/lib<name>.so
+  Include dir: <path>
+  oss-fuzz build.sh: <path>  (or "not found")
 Build system: cmake / make / autoconf
 Harnesses found/written:
   - cjson_read_fuzzer.c    → seeds: fuzzing/inputs/
